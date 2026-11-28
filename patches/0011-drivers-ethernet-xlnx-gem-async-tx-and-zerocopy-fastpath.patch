@@ -1,0 +1,282 @@
+diff --git a/drivers/ethernet/eth_xlnx_gem.c b/drivers/ethernet/eth_xlnx_gem.c
+index 703e6616478..abb96af6d4e 100644
+--- a/drivers/ethernet/eth_xlnx_gem.c
++++ b/drivers/ethernet/eth_xlnx_gem.c
+@@ -325,6 +325,78 @@ static void eth_xlnx_gem_isr(const struct device *dev)
+  *         (3) the transmission completion notification timing out
+  * @retval 0 if the packet was transmitted successfully
+  */
++typedef void (*eth_xlnx_gem_fast_rx_cb_t)(const struct device *dev,
++					  const uint8_t *frame, uint16_t len);
++static eth_xlnx_gem_fast_rx_cb_t fast_rx_cb;
++
++void eth_xlnx_gem_set_fast_rx(eth_xlnx_gem_fast_rx_cb_t cb)
++{
++	fast_rx_cb = cb;
++}
++
++static struct k_spinlock gem_tx_lock;
++
++int eth_xlnx_gem_fast_tx(const struct device *dev, const void *frame, uint16_t len)
++{
++	const struct eth_xlnx_gem_dev_cfg *dev_conf = DEV_CFG(dev);
++	struct eth_xlnx_gem_dev_data *dev_data = DEV_DATA(dev);
++	uint8_t bd_idx;
++	uint32_t reg_val;
++	mem_addr_t reg_ctrl;
++	void *tx_buf;
++	k_spinlock_key_t key;
++
++	if (len == 0 || len > dev_conf->tx_buffer_size) {
++		return -EINVAL;
++	}
++
++	key = k_spin_lock(&gem_tx_lock);
++
++	/* Reclaim any completed BDs inline */
++	while (dev_data->tx_bd_ring.free_bds < dev_conf->tx_bd_count) {
++		uint8_t idx = dev_data->tx_bd_ring.next_to_process;
++		mem_addr_t caddr = POINTER_TO_UINT(&dev_data->tx_bd_ring.first_bd[idx].ctrl);
++		uint32_t cval = sys_read32(caddr);
++
++		if ((cval & ETH_XLNX_GEM_TX_BD_USED_BIT) == 0U) {
++			break;
++		}
++		sys_write32((cval & ETH_XLNX_GEM_TX_BD_WRAP_BIT) | ETH_XLNX_GEM_TX_BD_USED_BIT,
++			    caddr);
++		dev_data->tx_bd_ring.next_to_process = (idx + 1U) % dev_conf->tx_bd_count;
++		dev_data->tx_bd_ring.free_bds++;
++	}
++
++	/* Keep at least 1 sentinel BD with USED=1 */
++	if (dev_data->tx_bd_ring.free_bds <= 1U) {
++		k_spin_unlock(&gem_tx_lock, key);
++		return -EBUSY;
++	}
++
++	bd_idx = dev_data->tx_bd_ring.next_to_use;
++	dev_data->tx_bd_ring.next_to_use = (bd_idx + 1U) % dev_conf->tx_bd_count;
++	dev_data->tx_bd_ring.free_bds--;
++
++	tx_buf = (void *)(dev_data->first_tx_buffer + (dev_conf->tx_buffer_size * bd_idx));
++	memcpy(tx_buf, frame, len);
++#ifdef CONFIG_DCACHE
++	sys_cache_data_flush_range(tx_buf, len);
++#endif
++	reg_ctrl = POINTER_TO_UINT(&dev_data->tx_bd_ring.first_bd[bd_idx].ctrl);
++	reg_val = (bd_idx == (dev_conf->tx_bd_count - 1U)) ? ETH_XLNX_GEM_TX_BD_WRAP_BIT : 0U;
++	reg_val |= ((uint32_t)len & ETH_XLNX_GEM_TX_BD_LEN_MASK) | ETH_XLNX_GEM_TX_BD_LAST_BIT;
++	sys_write32(reg_val, reg_ctrl);
++	barrier_dsync_fence_full();
++
++	/* Kick hardware TX */
++	reg_val = sys_read32(DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_NWCTRL_OFFSET);
++	sys_write32(reg_val | ETH_XLNX_GEM_NWCTRL_STARTTX_BIT,
++		    DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_NWCTRL_OFFSET);
++
++	k_spin_unlock(&gem_tx_lock, key);
++	return 0;
++}
++
+ static int eth_xlnx_gem_send(const struct device *dev, struct net_pkt *pkt)
+ {
+ 	const struct eth_xlnx_gem_dev_cfg *dev_conf = DEV_CFG(dev);
+@@ -372,22 +444,68 @@ static int eth_xlnx_gem_send(const struct device *dev, struct net_pkt *pkt)
+ 			    DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_IDR_OFFSET);
+ 	}
+ 
+-	if (bds_reqd > dev_data->tx_bd_ring.free_bds) {
+-		LOG_ERR("%s cannot TX, packet length %hu requires "
+-			"%hhu BDs, current free count = %hhu",
+-			dev->name, tx_data_length, bds_reqd,
+-			dev_data->tx_bd_ring.free_bds);
++	/* Keep at least 1 sentinel BD with USED=1 so Cadence GEM TX DMA never wraps */
++	while (bds_reqd >= dev_data->tx_bd_ring.free_bds) {
++		/* Reclaim any BDs already completed by hardware */
++		while (dev_data->tx_bd_ring.free_bds < dev_conf->tx_bd_count) {
++			uint8_t idx = dev_data->tx_bd_ring.next_to_process;
++			mem_addr_t caddr = POINTER_TO_UINT(&dev_data->tx_bd_ring.first_bd[idx].ctrl);
++			uint32_t cval = sys_read32(caddr);
+ 
++			if ((cval & ETH_XLNX_GEM_TX_BD_USED_BIT) == 0U) {
++				break;
++			}
++			uint8_t proc = 0;
++			uint8_t last = 0;
++			do {
++				proc++;
++				last = ((cval & ETH_XLNX_GEM_TX_BD_LAST_BIT) != 0) ? 1 : 0;
++				cval = (cval & ETH_XLNX_GEM_TX_BD_WRAP_BIT) | ETH_XLNX_GEM_TX_BD_USED_BIT;
++				sys_write32(cval, caddr);
++				if (last) {
++					break;
++				}
++				idx = (idx + 1) % dev_conf->tx_bd_count;
++				caddr = POINTER_TO_UINT(&dev_data->tx_bd_ring.first_bd[idx].ctrl);
++				cval = sys_read32(caddr);
++			} while (proc < dev_conf->tx_bd_count);
++
++			dev_data->tx_bd_ring.next_to_process =
++				(dev_data->tx_bd_ring.next_to_process + proc) % dev_conf->tx_bd_count;
++			dev_data->tx_bd_ring.free_bds += proc;
++		}
++		if (bds_reqd < dev_data->tx_bd_ring.free_bds) {
++			break;
++		}
+ 		if (dev_conf->defer_txd_to_queue) {
+ 			k_sem_give(&(dev_data->tx_bd_ring.ring_sem));
+ 		} else {
+ 			sys_write32(ETH_XLNX_GEM_IXR_TX_COMPLETE_BIT,
+ 				    DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_IER_OFFSET);
+ 		}
+-#ifdef CONFIG_NET_STATISTICS_ETHERNET
+-		dev_data->stats.tx_dropped++;
+-#endif
+-		return -EIO;
++		sem_status = k_sem_take(&dev_data->tx_done_sem, K_MSEC(50));
++		if (dev_conf->defer_txd_to_queue) {
++			k_sem_take(&(dev_data->tx_bd_ring.ring_sem), K_FOREVER);
++		} else {
++			sys_write32(ETH_XLNX_GEM_IXR_TX_COMPLETE_BIT,
++				    DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_IDR_OFFSET);
++		}
++		if (sem_status < 0 && bds_reqd >= dev_data->tx_bd_ring.free_bds) {
++			sys_write32(0xFFFFFFFFU,
++				    DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_TXSR_OFFSET);
++			reg_val = sys_read32(DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_NWCTRL_OFFSET);
++			sys_write32(reg_val | ETH_XLNX_GEM_NWCTRL_STARTTX_BIT,
++				    DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_NWCTRL_OFFSET);
++			if (dev_data->tx_bd_ring.free_bds <= bds_reqd) {
++				if (dev_conf->defer_txd_to_queue) {
++					k_sem_give(&(dev_data->tx_bd_ring.ring_sem));
++				} else {
++					sys_write32(ETH_XLNX_GEM_IXR_TX_COMPLETE_BIT,
++						    DEVICE_MMIO_NAMED_GET(dev, mac) + ETH_XLNX_GEM_IER_OFFSET);
++				}
++				return -EIO;
++			}
++		}
+ 	}
+ 
+ 	curr_bd_idx = first_bd_idx = dev_data->tx_bd_ring.next_to_use;
+@@ -481,16 +599,6 @@ static int eth_xlnx_gem_send(const struct device *dev, struct net_pkt *pkt)
+ 	dev_data->stats.pkts.tx++;
+ #endif
+ 
+-	/* Block until TX has completed */
+-	sem_status = k_sem_take(&dev_data->tx_done_sem, K_MSEC(100));
+-	if (sem_status < 0) {
+-		LOG_ERR("%s TX confirmation timed out", dev->name);
+-#ifdef CONFIG_NET_STATISTICS_ETHERNET
+-		dev_data->stats.tx_timeout_count++;
+-#endif
+-		return -EIO;
+-	}
+-
+ 	return 0;
+ }
+ 
+@@ -1378,6 +1486,25 @@ static void eth_xlnx_gem_handle_rx_pending(const struct device *dev)
+ 		dev_data->rx_bd_ring.next_to_process = (last_bd_idx + 1) %
+ 						      dev_conf->rx_bd_count;
+ 
++		/* Zero-copy fast path for 0x88B5 single-BD frames */
++		if (fast_rx_cb != NULL && first_bd_idx == last_bd_idx && rx_data_length >= 30U) {
++			uint8_t *fbuf = UINT_TO_POINTER(
++				dev_data->rx_bd_ring.first_bd[first_bd_idx].addr &
++				ETH_XLNX_GEM_RX_BD_BUFFER_ADDR_MASK);
++#ifdef CONFIG_DCACHE
++			sys_cache_data_invd_range(fbuf, 64U);
++#endif
++			if (fbuf[12] == 0x88U && fbuf[13] == 0xB5U) {
++				fast_rx_cb(dev, fbuf, rx_data_length);
++				reg_ctrl = POINTER_TO_UINT(
++					&dev_data->rx_bd_ring.first_bd[first_bd_idx].addr);
++				reg_val = sys_read32(reg_ctrl);
++				reg_val &= ~ETH_XLNX_GEM_RX_BD_USED_BIT;
++				sys_write32(reg_val, reg_ctrl);
++				continue;
++			}
++		}
++
+ 		/*
+ 		 * Allocate a destination packet from the network stack
+ 		 * now that the total frame length is known.
+@@ -1511,49 +1638,42 @@ static void eth_xlnx_gem_handle_tx_done(const struct device *dev)
+ 		k_sem_take(&(dev_data->tx_bd_ring.ring_sem), K_FOREVER);
+ 	}
+ 
+-	curr_bd_idx = first_bd_idx = dev_data->tx_bd_ring.next_to_process;
+-	reg_ctrl = POINTER_TO_UINT(&dev_data->tx_bd_ring.first_bd[curr_bd_idx].ctrl);
+-	reg_val  = sys_read32(reg_ctrl);
++	k_spinlock_key_t tx_key = k_spin_lock(&gem_tx_lock);
+ 
+-	do {
+-		++bds_processed;
++	/* Reclaim all completed TX frames in the ring */
++	while (dev_data->tx_bd_ring.free_bds < dev_conf->tx_bd_count) {
++		curr_bd_idx = first_bd_idx = dev_data->tx_bd_ring.next_to_process;
++		reg_ctrl = POINTER_TO_UINT(&dev_data->tx_bd_ring.first_bd[curr_bd_idx].ctrl);
++		reg_val  = sys_read32(reg_ctrl);
+ 
+-		/*
+-		 * TODO Evaluate error flags from current BD control word
+-		 * here for proper error handling
+-		 */
++		if ((reg_val & ETH_XLNX_GEM_TX_BD_USED_BIT) == 0U) {
++			break;
++		}
+ 
+-		/*
+-		 * Check if the BD we're currently looking at is the last BD
+-		 * of the current transmission
+-		 */
+-		bd_is_last = ((reg_val & ETH_XLNX_GEM_TX_BD_LAST_BIT) != 0) ? 1 : 0;
++		bds_processed = 0;
++		do {
++			++bds_processed;
++			bd_is_last = ((reg_val & ETH_XLNX_GEM_TX_BD_LAST_BIT) != 0) ? 1 : 0;
+ 
+-		/*
+-		 * Reset control word of the current BD, clear everything but
+-		 * the 'wrap' bit, then set the 'used' bit
+-		 */
+-		reg_val &= ETH_XLNX_GEM_TX_BD_WRAP_BIT;
+-		reg_val |= ETH_XLNX_GEM_TX_BD_USED_BIT;
+-		sys_write32(reg_val, reg_ctrl);
++			reg_val &= ETH_XLNX_GEM_TX_BD_WRAP_BIT;
++			reg_val |= ETH_XLNX_GEM_TX_BD_USED_BIT;
++			sys_write32(reg_val, reg_ctrl);
+ 
+-		/* Move on to the next BD or break out of the loop */
+-		if (bd_is_last == 1) {
+-			break;
+-		}
+-		curr_bd_idx = (curr_bd_idx + 1) % dev_conf->tx_bd_count;
+-		reg_ctrl = POINTER_TO_UINT(&dev_data->tx_bd_ring.first_bd[curr_bd_idx].ctrl);
+-		reg_val  = sys_read32(reg_ctrl);
+-	} while (bd_is_last == 0 && curr_bd_idx != first_bd_idx);
++			if (bd_is_last == 1) {
++				break;
++			}
++			curr_bd_idx = (curr_bd_idx + 1) % dev_conf->tx_bd_count;
++			reg_ctrl = POINTER_TO_UINT(&dev_data->tx_bd_ring.first_bd[curr_bd_idx].ctrl);
++			reg_val  = sys_read32(reg_ctrl);
++		} while (bd_is_last == 0 && curr_bd_idx != first_bd_idx);
+ 
+-	if (curr_bd_idx == first_bd_idx && bd_is_last == 0) {
+-		LOG_WRN("%s TX done handling wrapped around", dev->name);
++		dev_data->tx_bd_ring.next_to_process =
++			(dev_data->tx_bd_ring.next_to_process + bds_processed) %
++			dev_conf->tx_bd_count;
++		dev_data->tx_bd_ring.free_bds += bds_processed;
+ 	}
+ 
+-	dev_data->tx_bd_ring.next_to_process =
+-		(dev_data->tx_bd_ring.next_to_process + bds_processed) %
+-		dev_conf->tx_bd_count;
+-	dev_data->tx_bd_ring.free_bds += bds_processed;
++	k_spin_unlock(&gem_tx_lock, tx_key);
+ 
+ 	if (dev_conf->defer_txd_to_queue) {
+ 		k_sem_give(&(dev_data->tx_bd_ring.ring_sem));
