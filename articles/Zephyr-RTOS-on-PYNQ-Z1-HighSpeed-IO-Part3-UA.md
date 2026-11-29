@@ -233,6 +233,89 @@ block-beta
 - Кожен 8-бітний байт каналу кольору кодується в **10-бітний символ TMDS** (8b/10b-подібне кодування для балансування постійної складової та зменшення електромагнітних завад). Отже, при піксельній частоті **`148.5 МГц`** (`1080p@60`) кожна з трьох пар передає **`1.485 Гбіт/с`**, а сумарна канальна швидкість сягає **`4.455 Гбіт/с`** по одному кабелю.
 - Окремо йдуть низькошвидкісні лінії: **HPD (Hot Plug Detect)** — приймач піднімає рівень сигналу, повідомляючи передавач про готовність, та шина **I2C DDC/EDID** — зчитування підтримуваних режимів екрана. На PYNQ-Z1 усі TMDS-пари заведені напряму на швидкісні I/O-банки FPGA Artix-7 (`OSERDESE2`/`ISERDESE2`).
 
+```mermaid
+flowchart LR
+    accTitle: Апаратний тракт передачі даних через HDMI між двома FPGA Artix-7
+    accDescr: Наскрізна апаратна схема передачі сирих даних із пам'яті DDR3 передавача pynq1 через VDMA, TMDS-кодери, OSERDESE2, фізичний кабель HDMI до ISERDESE2, декодерів і пам'яті DDR3 приймача pynq2.
+
+    subgraph TX_BOARD ["Вузол pynq1 (TX Передавач — FPGA Artix-7)"]
+        DDR_TX[("DDR3 Пам'ять<br/>(Буфер кадру TX<br/>6.22 МБ RGB888)")]
+        VDMA_TX["AXI VDMA (MM2S)<br/>Шина S_AXI_HP0 (64-біт)"]
+        CLK_GEN["Генератор такту<br/>axi_dynclk / MMCM<br/>148.5 МГц & 742.5 МГц"]
+
+        subgraph RGB2DVI ["Модуль RGB2DVI (Апаратний передавач)"]
+            ENC_B["TMDS Кодер Ch0<br/>8b -> 10b (Blue + HSYNC/VSYNC)"]
+            ENC_G["TMDS Кодер Ch1<br/>8b -> 10b (Green + CTL0/1)"]
+            ENC_R["TMDS Кодер Ch2<br/>8b -> 10b (Red + CTL2/3)"]
+
+            SER_B["OSERDESE2 (10:1)<br/>Серіалізатор 1.485 Гбіт/с"]
+            SER_G["OSERDESE2 (10:1)<br/>Серіалізатор 1.485 Гбіт/с"]
+            SER_R["OSERDESE2 (10:1)<br/>Серіалізатор 1.485 Гбіт/с"]
+            SER_CLK["ODDR / OBUFDS<br/>Тактова пара 148.5 МГц"]
+        end
+
+        DDR_TX -->|"24 біт RGB<br/>AXI4-Stream"| VDMA_TX
+        VDMA_TX --> ENC_B
+        VDMA_TX --> ENC_G
+        VDMA_TX --> ENC_R
+
+        CLK_GEN -.->|"Піксельний такт 148.5 МГц"| ENC_B
+        CLK_GEN -.->|"Серійний такт 742.5 МГц DDR"| SER_B
+        CLK_GEN -.->|"Тактова частота"| SER_CLK
+
+        ENC_B -->|"10-біт паралельно"| SER_B
+        ENC_G -->|"10-біт паралельно"| SER_G
+        ENC_R -->|"10-біт паралельно"| SER_R
+    end
+
+    subgraph CABLE ["Фізичний кабель HDMI 2.0 (4 диференціальні пари TMDS)"]
+        PAIR_CLK["Тактова пара CLK±<br/>(148.5 МГц прямокутний сигнал)"]
+        PAIR_D0["Пара даних Ch0± (Синій)<br/>1.485 Гбіт/с диференціал"]
+        PAIR_D1["Пара даних Ch1± (Зелений)<br/>1.485 Гбіт/с диференціал"]
+        PAIR_D2["Пара даних Ch2± (Червоний)<br/>1.485 Гбіт/с диференціал"]
+        LINE_HPD["Лінія HPD (Hot Plug Detect)<br/>3.3 В постійний сигнал готовності"]
+    end
+
+    subgraph RX_BOARD ["Вузол pynq2 (RX Приймач — FPGA Artix-7)"]
+        subgraph DVI2RGB ["Модуль DVI2RGB (Апаратний приймач)"]
+            DESER_CLK["IBUFDS / MMCM<br/>Відновлення такту & біт-локу"]
+            DESER_B["ISERDESE2 (1:10) + IDELAY<br/>Десеріалізатор Ch0"]
+            DESER_G["ISERDESE2 (1:10) + IDELAY<br/>Десеріалізатор Ch1"]
+            DESER_R["ISERDESE2 (1:10) + IDELAY<br/>Десеріалізатор Ch2"]
+
+            DEC_B["TMDS Декодер Ch0<br/>10b -> 8b + Детектор HSYNC/VSYNC"]
+            DEC_G["TMDS Декодер Ch1<br/>10b -> 8b"]
+            DEC_R["TMDS Декодер Ch2<br/>10b -> 8b"]
+        end
+
+        VTC_IN["VTC (Video Timing Controller)<br/>Детекція початку рядка/кадру"]
+        VDMA_RX["AXI VDMA (S2MM)<br/>Шина S_AXI_HP0 (64-біт)"]
+        DDR_RX[("DDR3 Пам'ять<br/>(Буфер кадру RX<br/>6.22 МБ RGB888)")]
+
+        DESER_CLK -.->|"Синхронізація фази"| DESER_B
+        DESER_CLK -.->|"Синхронізація фази"| DESER_G
+        DESER_CLK -.->|"Синхронізація фази"| DESER_R
+
+        DESER_B -->|"10-біт слово"| DEC_B
+        DESER_G -->|"10-біт слово"| DEC_G
+        DESER_R -->|"10-біт слово"| DEC_R
+
+        DEC_B --> VTC_IN
+        DEC_B -->|"Відновлені 24 біт RGB<br/>AXI4-Stream"| VDMA_RX
+        DEC_G --> VDMA_RX
+        DEC_R --> VDMA_RX
+
+        VTC_IN -->|"Синхронізація кадру (SOF/EOF)"| VDMA_RX
+        VDMA_RX -->|"Запис у пам'ять без участі CPU"| DDR_RX
+    end
+
+    SER_CLK ==>|"Канал CLK"| PAIR_CLK ==> DESER_CLK
+    SER_B ==>|"Канал Ch0"| PAIR_D0 ==> DESER_B
+    SER_G ==>|"Канал Ch1"| PAIR_D1 ==> DESER_G
+    SER_R ==>|"Канал Ch2"| PAIR_D2 ==> DESER_R
+    LINE_HPD -.->|"Готовність RX"| TX_BOARD
+```
+
 ### Канальний рівень та одиниці передачі (піксель → рядок → кадр)
 У HDMI немає пакетів із MAC-адресами — одиницями передачі є **піксель**, **рядок** і **відеокадр**:
 
