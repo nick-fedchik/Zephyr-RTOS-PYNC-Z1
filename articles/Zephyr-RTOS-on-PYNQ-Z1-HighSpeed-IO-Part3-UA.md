@@ -495,7 +495,7 @@ xychart-beta
 ### Офіційна технічна документація та стандарти
 6. AMD / Xilinx **UG585** — *Zynq-7000 SoC Technical Reference Manual* (Ch. 16: Gigabit Ethernet Controller, Ch. 25: Clocks / SLCR): https://docs.amd.com/r/en-US/ug585-zynq-7000-SoC-TRM
 7. AMD / Xilinx **DS187** — *Zynq-7000 SoC (Z-7007S, Z-7012S, Z-7014S, Z-7010, Z-7015, and Z-7020): DC and AC Switching Characteristics*: https://docs.amd.com/r/en-US/ds187-XC7Z010-XC7Z020-Data-Sheet
-8. AMD / Xilinx **PG020** — *AXI Video Direct Memory Access (AXI VDMA) LogiCORE IP Product Guide*: https://docs.amd.com/r/en-US/pg020_axi_vdma
+8. AMD / Xilinx **PG020** — *AXI Video Direct Memory Access (AXI VDMA) LogiCORE IP Product Guide*: https://docs.amd.com/r/en-US/pg020-axi-vdma
 9. **IEEE Std 802.3** — *IEEE Standard for Ethernet* (Clause 40: 1000BASE-T; Clause 78: Energy-Efficient Ethernet / IEEE 802.3az)
 10. **Zephyr Project Documentation** — Networking, `AF_PACKET` sockets & Ethernet drivers: https://docs.zephyrproject.org/latest/connectivity/networking/
 11. **PYNQ Base Overlay (`base.bit` / `base.hwh`)** — Digilent PYNQ-Z1 reference repository: https://github.com/Xilinx/PYNQ
