@@ -56,6 +56,24 @@ This was agreed with the project owner for the first version.
 *Alternatives:* IRQ + semaphore (`D_P_DONE` / error interrupts). Better for
 latency-sensitive systems but needs more test surface. Tracked as a follow-up.
 
+The [optional IRQ follow-up](../../patches/0012-drivers-fpga-zynq7000-devcfg-irq.patch)
+for the v4.5.0 port keeps polling as the default. With
+`CONFIG_ZYNQ7000_FPGA_IRQ=y`, the calling thread can sleep while waiting for
+DMA completion and PL DONE. The ISR masks the interrupt without clearing
+the sticky status. The waiter checks errors before accepting completion;
+`fpga_get_status()` can still observe PL DONE. Reset/INIT polling is unchanged.
+
+Both variants were cross-built for PYNQ-Z1. From the port repository, run
+`bash tests/devcfg_irq/run.sh` with `ZEPHYR_BASE` pointing to v4.5.0 with
+patches `0003` and `0012` applied. The [Twister suite](../../tests/devcfg_irq/)
+calls `fpga_load()` on QEMU Cortex-A9. A lower-priority thread supplies modeled
+DMA events; the emulated GIC delivers the interrupt to the driver's ISR.
+The cases cover separate DMA and PL completion, simultaneous error and
+completion, and timeout followed by reload. No bitstream is transferred.
+Hardware acceptance for #6 is pending: establish
+that a lower-priority thread on the same core runs during the transfer, verify
+reload/reset/status, and check a failed transfer leaves the PL in reset.
+
 ### D3. SLCR access through `syscon`
 
 The driver needs `FPGA_RST_CTRL` (`0x240`), `LVL_SHFTR_EN` (`0x900`) and
@@ -188,9 +206,37 @@ hit an unconfigured AXI window, which hangs the bus). `prj.conf` enables
 | No sync word (zero-filled buffer) | `-EINVAL` |
 | Size not multiple of 4 (`4045563`) | `-EINVAL` |
 
+### Independent driver verification on Zephyr `main` (2026-12-03)
+
+The [main-only patch](../../patches/main/0003-drivers-fpga-add-zynq7000-devcfg-fpga-manager.patch)
+applies to `df7ac29b3886` without the SMP patch. The `v4.5.0` stack is unchanged.
+Use the board from `zephyrproject-rtos/zephyr#121797` at `a8202b6a9e56` as
+`BOARD_ROOT`. From the patched Zephyr checkout:
+
+```sh
+west build -b pynq_z1 "$PORT/patches/main/devcfg-smoke" -- \
+  -DBOARD_ROOT="$BOARD_ROOT" \
+  -DDTC_OVERLAY_FILE="$PORT/patches/main/pynq_z1_devcfg.overlay"
+ADDR=$(nm -n build/zephyr/zephyr.elf | awk '$3 == "bitstream" {print "0x" $1}')
+west flash -- --verify --cmd-pre-init "adapter serial $ADAPTER_SERIAL" \
+  --cmd-post-verify "load_image $BITSTREAM $ADDR bin"
+```
+
+`PORT` points to this repository; `BITSTREAM` is the absolute path to the
+PYNQ-Z1 byte-swapped `base.bin`. With `JP4=JTAG`, OpenOCD staged the 4,045,564
+bytes in DDR; **Zephyr**, not OpenOCD, programmed the PL. On UART,
+`fpga get_status devcfg@f8007000` returned `0` before
+`fpga load devcfg@f8007000 <ADDR> 4045564` and `1` afterwards. The test
+application reserves the buffer in `.noinit`; the driver does not reserve a
+DDR window. A load at `ADDR + 4` returned `-EINVAL` without clearing `ACTIVE`,
+and a second load at the aligned address succeeded.
+An independent JTAG memory-AP check wrote `0x5` and `0xa` to the LED AXI GPIO
+at `0x41250000`, read both back and restored DATA and TRI. This check does
+not require mapping the bitstream-specific GPIO range into the Zephyr SoC.
+
 ## Open items / follow-ups
 
-- Interrupt-driven mode (D2).
+- Hardware validation of opt-in interrupt-driven mode (D2).
 - Partial reconfiguration and encrypted bitstreams.
 - Behaviour when the PL was already configured by U-Boot/Linux before Zephyr.
 - Read the bitstream from SD/FAT or QSPI (depends on issue #4 and an SDHC driver).
