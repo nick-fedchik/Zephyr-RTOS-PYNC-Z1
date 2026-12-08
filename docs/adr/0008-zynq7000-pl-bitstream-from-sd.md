@@ -128,6 +128,25 @@ copied to the FAT partition of the PYNQ card (boot files untouched), no TFTP pre
 | Fresh `v4.5.0` | patches `0001`-`0010` apply in order |
 | Builds | `./setup_and_build.sh` and `./amp/build_amp.sh` succeed |
 
+### Independent ADMA2 comparison on Zephyr `df7ac29b3886`
+
+This revision already supports Zynq SDHC in PIO mode. The [main-only patch](../../patches/main/0010-drivers-sdhc-zynq7000-adma2.patch)
+adds 32-bit ADMA2 without changing the PIO default. To reproduce from the port
+root, set `ZEPHYR_BASE` to an isolated checkout of that revision with this patch
+applied. Use the port's west workspace and SDK, plus `mkfs.fat` and `mcopy`:
+
+```sh
+bash patches/main/sdhc-read/build.sh qemu_cortex_a9 PIO
+bash patches/main/sdhc-read/build.sh qemu_cortex_a9 ADMA2
+python3 patches/main/sdhc-read/qemu_compare.py
+```
+
+Both guests read the same 1,048,589-byte file with the host's CRC32 `00f73cb1`.
+A separate 129-sector read checked the data beyond the first 64 KiB, where
+ADMA2 needs a second descriptor. Replacing `qemu_cortex_a9` with `pynq_z1`
+in the two build commands cross-compiles only (board root at `a8202b6a9e56`).
+These results do not establish cache coherency or a speedup on silicon.
+
 ## Open items
 
 - No-card and unformatted-card behaviour was not tested on the board (the card stayed

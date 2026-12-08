@@ -1,0 +1,76 @@
+diff --git a/drivers/sdhc/Kconfig.xlnx b/drivers/sdhc/Kconfig.xlnx
+index 5199e653f47..4b44aef2602 100644
+--- a/drivers/sdhc/Kconfig.xlnx
++++ b/drivers/sdhc/Kconfig.xlnx
+@@ -22,14 +22,15 @@ choice XLNX_SDHC_TRANSFER_MODE
+ 
+ config XLNX_SDHC_ADMA2
+ 	bool "ADMA2"
++	select CACHE_MANAGEMENT if SOC_FAMILY_XILINX_ZYNQ7000 && DCACHE
+ 	help
+ 	  Transfer data with the controller's ADMA2 engine.
+ 
+ config XLNX_SDHC_PIO
+ 	bool "PIO"
+ 	help
+-	  Transfer data through the Buffer Data Port by polling. Required on
+-	  Zynq-7000, where ADMA2 is not yet supported.
++	  Transfer data through the Buffer Data Port by polling. This is the
++	  default on Zynq-7000.
+ 
+ endchoice
+ 
+diff --git a/drivers/sdhc/xlnx_sdhc.c b/drivers/sdhc/xlnx_sdhc.c
+index eb4f06114a8..2469fdf2396 100644
+--- a/drivers/sdhc/xlnx_sdhc.c
++++ b/drivers/sdhc/xlnx_sdhc.c
+@@ -63,9 +63,16 @@ typedef struct {
+ 	/**< Length of current dma transfer max 64kb */
+ 	uint16_t length;
+ 	/**< source/destination address for current dma transfer */
++#ifdef CONFIG_SOC_FAMILY_XILINX_ZYNQ7000
++	uint32_t address;
++#else
+ 	uint64_t address;
++#endif
+ } __packed adma2_descriptor;
+ 
++BUILD_ASSERT(sizeof(adma2_descriptor) ==
++	     (IS_ENABLED(CONFIG_SOC_FAMILY_XILINX_ZYNQ7000) ? 8 : 12));
++
+ /**
+  * @brief Holds device private data.
+  */
+@@ -299,7 +306,9 @@ static int xlnx_sdhc_setup_adma(const struct device *dev, const struct sdhc_data
+ 
+ 	desc_addr = (uint64_t)(uintptr_t)&(dev_data->adma2_descrtbl[0]);
+ 	reg->adma_sys_addr = (uint32_t)desc_addr;
+-	reg->adma_sys_addr_upr = (uint32_t)(desc_addr >> 32);
++	if (!IS_ENABLED(CONFIG_SOC_FAMILY_XILINX_ZYNQ7000)) {
++		reg->adma_sys_addr_upr = (uint32_t)(desc_addr >> 32);
++	}
+ 
+ 	return ret;
+ }
+@@ -1475,7 +1484,8 @@ static int xlnx_sdhc_host_reset(const struct device *dev)
+ 
+ 	if (IS_ENABLED(CONFIG_XLNX_SDHC_ADMA2)) {
+ 		/* Select ADMA2 */
+-		reg->host_ctrl1 = XLNX_SDHC_ADMA2_64;
++		reg->host_ctrl1 = IS_ENABLED(CONFIG_SOC_FAMILY_XILINX_ZYNQ7000) ?
++				  XLNX_SDHC_ADMA2_32 : XLNX_SDHC_ADMA2_64;
+ 	}
+ 
+ 	reg->block_size = XLNX_SDHC_BLK_SIZE_512;
+diff --git a/drivers/sdhc/xlnx_sdhc.h b/drivers/sdhc/xlnx_sdhc.h
+index c862a085c48..1eef2fbacaa 100644
+--- a/drivers/sdhc/xlnx_sdhc.h
++++ b/drivers/sdhc/xlnx_sdhc.h
+@@ -22,6 +22,7 @@
+ #define XLNX_SDHC_DESC_TRAN	BIT(5)
+ 
+ /* Bit map and constant values for ADMA2 Configuration */
++#define XLNX_SDHC_ADMA2_32		0x10U
+ #define XLNX_SDHC_ADMA2_64		0x18U
+ #define XLNX_SDHC_DESC_MAX_LENGTH	65536U
+ 

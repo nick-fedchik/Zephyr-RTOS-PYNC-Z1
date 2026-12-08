@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+&sdhci_ref_clk {
+	clock-frequency = <DT_FREQ_M(50)>;
+};
+
+&sdhc0 {
+	status = "okay";
+	sdmmc {
+		compatible = "zephyr,sdmmc-disk";
+		disk-name = "SD";
+	};
+};
