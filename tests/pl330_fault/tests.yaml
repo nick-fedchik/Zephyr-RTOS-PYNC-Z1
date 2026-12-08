@@ -1,0 +1,4 @@
+tests:
+  drivers.dma.zynq7000.fault_recovery:
+    platform_allow: qemu_cortex_a9/xc7z007s
+    tags: dma
