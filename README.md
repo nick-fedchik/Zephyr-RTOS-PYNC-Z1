@@ -363,4 +363,13 @@ west build -b pynq_z1 /path/to/Zephyr-RTOS-PYNC-Z1 -d /path/to/build -- \
 
 ## License
 
-GPL-3.0 (see [`LICENSE`](LICENSE)); Zephyr board/source files carry `SPDX-License-Identifier: Apache-2.0`.
+Original project code, including scripts, board definitions and original
+changes in `patches/`, is licensed under the [Apache License 2.0](LICENSE).
+This change applies to code only: original non-code materials previously
+covered by [GPL-3.0](LICENSES/GPL-3.0.txt) remain under that license.
+
+Third-party materials retain their original licenses and notices. In particular,
+[`linux/zynq_remoteproc.c`](linux/zynq_remoteproc.c) retains its `GPL-2.0`
+identifier and copyright notices. The Apache license grant does not cover
+vendor hardware descriptions such as `hw/base.hwh`, third-party images,
+or software and bitstreams downloaded by the build scripts.
