@@ -69,7 +69,11 @@ Verified on hardware:
 - `buildroot/` — Buildroot `2026.08.2` `initramfs` config (`pynq_z1_defconfig`),
   C `/dev/rpmsg0` client (`rpmsg-cli.c`), `S90zephyr-amp` autostart init script,
   and `build_buildroot.sh`
-- `patches/` — patches auto-applied to `zephyr-ws/zephyr` by `setup_and_build.sh`
+- `patches/*.patch` — the v4.5.0 port series applied by `setup_and_build.sh`
+- [`patches/main/`](patches/main/) — independent exports for Zephyr `df7ac29b3886`;
+  these are not part of the v4.5.0 build
+- [`tests/`](tests/) — QEMU regressions for DevCfg and PL330, and a build-only
+  SMP link audit; see the [verification matrix](ROADMAP.md#offline-verification-and-hardware-follow-ups)
 - `docs/` — technical memos (including `docs/zephyr-gic-v1-v2-sgi-bug.md`) and
   architecture decision records (`docs/adr/`)
 - `setup_and_build.sh` — self-contained local workspace, SDK `1.0.1`, build,

@@ -32,7 +32,7 @@ This roadmap tracks the bring-up and R&D milestones for running Zephyr RTOS (`v4
   - [x] Inspect PYNQ `v3.1` Linux FIT (`image.ub`, `Linux 6.6.10-xilinx-v2024.1`): kernel already ships with `CONFIG_REMOTEPROC=y`, `CONFIG_ZYNQ_REMOTEPROC=m`, `CONFIG_RPMSG_VIRTIO=m`, `CONFIG_RPMSG_CHAR=m`, and `CONFIG_RPMSG_CTRL=m`! Stock `fdt-0` lacks `remoteproc`/`reserved-memory`, so AMP only needs a DT overlay (`openamp.dtbo`) — no Linux kernel rebuild required.
   - [x] Reserve dedicated DDR via `reserved-memory` (`0x1e000000`, 16 MiB), relocate Zephyr's vector table via `VBAR` (`0x1e000000`) with MMU mapping (`vbar_vectors`), enable `CONFIG_GIC_SAFE_CONFIG=y` + `ACTLR.SMP|FW`, and verify live **Linux 6.6.10 (CPU0) + Zephyr v4.5.0 (CPU1)** coexistence via `zynq_remoteproc` and `/sys/kernel/debug/remoteproc/remoteproc0/trace0`.
   - [x] Add bidirectional RPMsg channel (`open-amp` + `libmetal` over GICv1 SGI 14/15, endpoint `"rpmsg-raw"` -> Linux `/dev/rpmsg0`): verified live echo round-trip from Python on PYNQ Linux to Zephyr CPU1 at **137–179 µs** RTT!
-- [x] **2-core SMP on Cortex-A9 (`CONFIG_SMP=y`, `CONFIG_MP_MAX_NUM_CPUS=2`):** verified on hardware (`smp info` scheduled on CPU1 `MPIDR=0x80000001`; `smp test` ran pinned workers concurrently on CPU0 and CPU1 with parallel wall time matching max core time). Reproducible via `patches/0002-soc-xlnx-zynq7000-enable-smp-coherency-and-ipi.patch` + `src/zynq7000_smp.c` (`pm_cpu_on`) + `CONFIG_FPU=n` workaround for `CONFIG_USE_SWITCH` + `CONFIG_FPU_SHARING` mismatch in `thread.c`/`exc.S`.
+- [x] **2-core SMP on Cortex-A9 in the v4.5.0 lab port:** `smp test` ran pinned workers on both CPUs. Patch `0002` alone does not reproduce that configuration: the port supplied `pm_cpu_on()` in the application and enabled scheduler IPIs in the working tree. See the [link audit](tests/smp_link/) for the missing selectors and the `CONFIG_FPU=n` configuration.
 
 ## Phase 5: FPGA (PL) & Multi-Board Lab (In Progress)
 
@@ -47,4 +47,19 @@ This roadmap tracks the bring-up and R&D milestones for running Zephyr RTOS (`v4
 - [x] XADC external analog inputs (VAUX, Arduino A0-A5), threshold alarms with interrupts and a PCAP-derived TCK divider for standalone Zephyr via `patches/0009-drivers-sensor-zynq7000-xadc-external-inputs-and-alarms.patch`; verified on hardware with a 3V3/GND reference on A0/A1 and OT/VCCINT/VCCAUX alarms. See `docs/adr/0007-zynq7000-xadc-aux-inputs-and-alarms.md` (issue #10).
 - [x] Load the PL bitstream from a FAT microSD card in standalone Zephyr (`pl loadfile`, no TFTP preload) by enabling the stock Zephyr SDHC driver on the Zynq-7000 and fixing it (32-bit interrupt register pairs, SD slot type, 32-bit ADMA2, no Versal tap delays, `sdhc0` MMU mapping, 50 MHz reference clock) via `patches/0010-drivers-sdhc-xlnx-zynq7000-sdhci-support.patch`; verified on hardware (`base.bin` read in ~2.5 s, PL programmed in ~50 ms, LEDs via the PL AXI GPIO, missing/oversized/empty/directory error cases). See `docs/adr/0008-zynq7000-pl-bitstream-from-sd.md` (issue #7). Follow-ups: QSPI source, SDHC throughput.
 - [ ] Multi-architecture Zephyr lab: link STM32 (SPI/I2C/ADC sensing) and ESP32 (Wi-Fi/BLE) with PYNQ-Z1 acting as a 1G Ethernet gateway and real-time processor.
-- [x] Publish Part 1 technical article (`DOU/DOU-Zephyr-RTOS-on-PYNQ-Z1-without-Vivado-UA.md`) and draft Part 2 (`AMP/OpenAMP + FPGA PL`).
+- [x] Publish the [porting article](articles/Zephyr-RTOS-on-PYNQ-Z1-Part1-UA.md); the [AMP/OpenAMP](articles/Zephyr-RTOS-on-PYNQ-Z1-AMP-OpenAMP-Part2-UA.md) and [high-speed I/O](articles/Zephyr-RTOS-on-PYNQ-Z1-HighSpeed-IO-Part3-UA.md) articles are also in the repository.
+
+## Offline verification and hardware follow-ups
+
+| Change | Reproduced without a board | Still requires a PYNQ-Z1 |
+|---|---|---|
+| [DevCfg IRQ, #6](tests/devcfg_irq/) | Three QEMU tests with modeled DevCfg registers: separate completions, error with DONE, timeout then reload | Transfer a bitstream; confirm the waiter sleeps and a failed transfer leaves PL in reset |
+| [PL330 recovery, #13](tests/pl330_fault/) | QEMU raised a channel fault; one `-EIO` callback, then a byte-exact copy on the same channel | Establish recovery after an interconnect fault without a bus hang |
+| [SDHC ADMA2](docs/adr/0008-zynq7000-pl-bitstream-from-sd.md) | PIO and ADMA2 passed the same read-only FAT and 64 KiB boundary checks in QEMU; both PYNQ images linked | Compare data integrity, read time and CPU use on the same card with caches enabled |
+| [SMP on `df7ac29b3886`](tests/smp_link/) | Two-core link with scheduler IPIs and a strong application `pm_cpu_on()` | Verify CPU1 release, coherency and IPI delivery after moving the release hook into SoC support |
+
+Submitted upstream: [DevCfg](https://github.com/zephyrproject-rtos/zephyr/pull/128148),
+[reset cause](https://github.com/zephyrproject-rtos/zephyr/pull/128151) and
+[reboot](https://github.com/zephyrproject-rtos/zephyr/pull/128153).
+The [XADC branch](https://github.com/nick-fedchik/zephyr/tree/sensor-zynq7000-xadc)
+is prepared separately; it covers internal monitors, not external inputs or alarms.
