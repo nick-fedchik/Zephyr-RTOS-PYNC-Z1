@@ -1,0 +1,13 @@
+diff --git a/arch/arm/core/cortex_a_r/Kconfig b/arch/arm/core/cortex_a_r/Kconfig
+index e8cdde30540..020e72945d1 100644
+--- a/arch/arm/core/cortex_a_r/Kconfig
++++ b/arch/arm/core/cortex_a_r/Kconfig
+@@ -65,6 +65,8 @@ config ARMV7_A
+ 	select ARM_A_PROFILE_AARCH32
+ 	select ATOMIC_OPERATIONS_BUILTIN
+ 	select ISA_ARM
++	select SCHED_IPI_SUPPORTED if SMP
++	select ARCH_HAS_DIRECTED_IPIS
+ 
+ config AARCH32_ARMV8_A
+ 	bool
